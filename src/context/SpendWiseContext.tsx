@@ -31,6 +31,7 @@ import {
   type SpendWiseContextValue,
 } from "./useSpendWise";
 import {
+  apiGoogleAuth,
   apiLogin,
   apiRegister,
   apiMe,
@@ -171,6 +172,14 @@ export function SpendWiseProvider({ children }: { children: ReactNode }) {
     localStorage.setItem(STORAGE_KEYS.currentEmail, JSON.stringify(currentEmail));
   }, [currentEmail]);
 
+  const showToast = useCallback((toast: Omit<ToastMessage, "id">) => {
+    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setToasts((prev) => [...prev, { ...toast, id }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3600);
+  }, []);
+
   const loadRealUserData = useCallback(async (email: string) => {
     try {
       const [txRes, catRes, budRes] = await Promise.all([
@@ -190,8 +199,50 @@ export function SpendWiseProvider({ children }: { children: ReactNode }) {
         ...prev,
         email,
       }));
-    } catch {}
-  }, []);
+      if (catRes.categories.length === 0 && !isDemoEmail(email)) {
+        console.warn("[loadRealUserData] No categories found for user, seeding defaults");
+        const defaults = [
+          { name: "Food & Dining", type: "expense" as const, icon: "utensils", color: "#7C3AED", budgetLimit: 4000 },
+          { name: "Shopping", type: "expense" as const, icon: "shopping-bag", color: "#EC4899", budgetLimit: 8500 },
+          { name: "Groceries", type: "expense" as const, icon: "shopping-cart", color: "#14B8A6", budgetLimit: 4500 },
+          { name: "Transportation", type: "expense" as const, icon: "car", color: "#0EA5E9", budgetLimit: 3000 },
+          { name: "Bills & Utilities", type: "expense" as const, icon: "zap", color: "#F59E0B", budgetLimit: 3500 },
+          { name: "Entertainment", type: "expense" as const, icon: "film", color: "#8B5CF6", budgetLimit: 2000 },
+          { name: "Healthcare", type: "expense" as const, icon: "heart-pulse", color: "#EF4444", budgetLimit: 2500 },
+          { name: "Education", type: "expense" as const, icon: "graduation-cap", color: "#6366F1", budgetLimit: 3000 },
+          { name: "Rent", type: "expense" as const, icon: "home", color: "#4F46E5", budgetLimit: 15000 },
+          { name: "Travel", type: "expense" as const, icon: "plane", color: "#0284C7", budgetLimit: 4000 },
+          { name: "Personal Care", type: "expense" as const, icon: "smile", color: "#D946EF", budgetLimit: 2000 },
+          { name: "Salary", type: "income" as const, icon: "briefcase", color: "#16A34A" },
+          { name: "Freelance Income", type: "income" as const, icon: "laptop", color: "#4F46E5" },
+          { name: "Business Income", type: "income" as const, icon: "trending-up", color: "#0EA5E9" },
+          { name: "Other Income", type: "income" as const, icon: "coins", color: "#7C3AED" },
+        ];
+        for (const cat of defaults) {
+          try {
+            const created = await apiCreateCategory({
+              name: cat.name,
+              type: cat.type,
+              icon: cat.icon,
+              color: cat.color,
+              budgetLimit: cat.budgetLimit ?? null,
+            });
+            const newCat = apiCatToCat(created.category);
+            setCategories((prev) => [...prev, newCat]);
+          // eslint-disable-next-line no-empty
+          } catch {
+          }
+        }
+      }
+    } catch (err) {
+      showToast({
+        title: "Failed to load your data",
+        description: (err as Error)?.message ?? "Unable to load transactions and categories.",
+        variant: "error",
+      });
+      throw err;
+    }
+  }, [showToast]);
 
   // Restore session from http-only cookie on mount
   useEffect(() => {
@@ -206,25 +257,15 @@ export function SpendWiseProvider({ children }: { children: ReactNode }) {
       .catch(() => {
         if (!mounted) return;
         setIsAuthenticated(false);
-        if (!isDemoEmail(currentEmail)) {
-          setCurrentEmail(DEMO_USER_EMAIL);
-        }
+        setCurrentEmail((prev) => (isDemoEmail(prev) ? prev : DEMO_USER_EMAIL));
       });
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [loadRealUserData]);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
-  }, []);
-
-  const showToast = useCallback((toast: Omit<ToastMessage, "id">) => {
-    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setToasts((prev) => [...prev, { ...toast, id }]);
-    window.setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3600);
   }, []);
 
   const navigate = useCallback((route: PageRoute) => {
@@ -281,6 +322,37 @@ export function SpendWiseProvider({ children }: { children: ReactNode }) {
         showToast({
           title: "Login failed",
           description: (err as Error)?.message ?? "Invalid credentials",
+          variant: "error",
+        });
+        throw err;
+      }
+    },
+    [loadRealUserData, showToast]
+  );
+
+  const googleLogin = useCallback(
+    async (credential: string) => {
+      console.log("[googleLogin] Google credential received");
+      try {
+        const { user: u } = await apiGoogleAuth({ credential });
+        console.log("[googleLogin] Backend authentication successful");
+        setCurrentEmail(u.email);
+        setIsAuthenticated(true);
+        setActiveRoute("dashboard");
+        setEditingTransaction(null);
+        setGlobalSearch("");
+        await loadRealUserData(u.email);
+        const firstName = u.name.trim().split(/\s+/)[0] ?? "";
+        showToast({
+          title: firstName ? `Welcome back, ${firstName}!` : "Welcome back!",
+          description: `Signed in with Google as ${u.email}`,
+          variant: "success",
+        });
+      } catch (err: unknown) {
+        console.log("[googleLogin] Google authentication failed");
+        showToast({
+          title: "Google sign-in failed",
+          description: (err as Error)?.message ?? "Please try again.",
           variant: "error",
         });
         throw err;
@@ -352,6 +424,7 @@ export function SpendWiseProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async (targetView: AuthView = "login") => {
     try {
       await apiLogout();
+    // eslint-disable-next-line no-empty
     } catch {}
     setTransactions([]);
     setCategories([]);
@@ -587,12 +660,13 @@ export function SpendWiseProvider({ children }: { children: ReactNode }) {
       }
       if (partial.monthlyBudget !== undefined) {
         const currentMonth = new Date().toISOString().slice(0, 7);
-        try {
-          await apiSaveBudget({ month: currentMonth, amount: partial.monthlyBudget });
-        } catch {}
+          try {
+            await apiSaveBudget({ month: currentMonth, amount: partial.monthlyBudget });
+          // eslint-disable-next-line no-empty
+          } catch {}
       }
     },
-    [settings, currentEmail, showToast]
+    [settings, currentEmail]
   );
 
   const markNotificationRead = useCallback(
@@ -660,6 +734,7 @@ export function SpendWiseProvider({ children }: { children: ReactNode }) {
       authView,
       setAuthView,
       login,
+      googleLogin,
       signup,
       loginAsDemo,
       logout,
@@ -688,6 +763,7 @@ export function SpendWiseProvider({ children }: { children: ReactNode }) {
       activeRoute,
       navigate,
       editingTransaction,
+      startEditTransaction,
       clearEditingTransaction,
       globalSearch,
       setGlobalSearch,
@@ -696,6 +772,7 @@ export function SpendWiseProvider({ children }: { children: ReactNode }) {
       authView,
       setAuthView,
       login,
+      googleLogin,
       signup,
       loginAsDemo,
       logout,

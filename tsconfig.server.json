@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.node.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": "dist",
+    "rootDir": ".",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "target": "es2023",
+    "rewriteRelativeImportExtensions": true
+  },
+  "include": ["server/index.ts", "lib/prisma.ts"]
+}

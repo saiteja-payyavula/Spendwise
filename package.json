@@ -5,11 +5,18 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:server": "tsc -p tsconfig.server.json && node dist/server/index.js",
     "build": "tsc -b && vite build",
+    "build:server": "tsc -p tsconfig.server.json",
+    "build:full": "npm run build && npm run build:server",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate deploy",
     "lint": "eslint .",
+    "start": "node dist/server/index.js",
     "preview": "vite preview"
   },
   "dependencies": {
+    "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
     "@tailwindcss/vite": "^4.3.5",
     "bcryptjs": "^3.0.3",

@@ -11,10 +11,9 @@ import {
   ArrowLeft,
 } from "lucide-react";
 import { useSpendWise } from "../context/useSpendWise";
-import { apiGoogleAuth } from "../lib/api";
 
 export function AuthPage() {
-  const { authView, setAuthView, login, signup, loginAsDemo } = useSpendWise();
+  const { authView, setAuthView, login, signup, loginAsDemo, googleLogin } = useSpendWise();
 
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -63,20 +62,15 @@ export function AuthPage() {
     script.async = true;
     script.defer = true;
     script.onload = () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const g = (window as any).google;
       if (!g) return;
       g.accounts.id.initialize({
         client_id: clientId,
         callback: async (response: { credential: string }) => {
           try {
-            const payload = JSON.parse(
-              atob(response.credential.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))
-            );
-            const email = payload.email;
-            const name = payload.name || payload.given_name;
-            if (!email) throw new Error("No email returned");
-            await apiGoogleAuth({ email, name });
-          } catch (err) {
+            await googleLogin(response.credential);
+          } catch {
             setGoogleError("Google sign-in failed. Please try again.");
           }
         },
@@ -86,7 +80,7 @@ export function AuthPage() {
     return () => {
       script.remove();
     };
-  }, [login]);
+  }, [login, googleLogin]);
 
   const handleGoogleAuth = () => {
     setGoogleError("");
@@ -97,11 +91,13 @@ export function AuthPage() {
       );
       return;
     }
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const g = (window as any).google;
     if (!g) {
       setGoogleError("Google script not loaded yet. Try again.");
       return;
     }
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     g.accounts.id.prompt((notification: any) => {
       if (notification.isNotDisplayed() || notification.isSkippedMoment()) {
         g.accounts.id.renderButton(

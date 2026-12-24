@@ -4,13 +4,14 @@ import bcrypt from "bcryptjs";
 import cookieParser from "cookie-parser";
 import cors from "cors";
 import { z } from "zod";
-import prisma from "../lib/prisma";
+import path from "node:path";
+import prisma from "../lib/prisma.js";
 
-// eslint-disable-next-line @typescript-eslint/no-namespace
 declare global {
+  // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace Express {
     interface Request {
-      user?: { id: string; name: string; email: string };
+      user?: { id: string; name: string; email: string; avatarUrl: string | null };
     }
   }
 }
@@ -25,7 +26,7 @@ app.use(
   })
 );
 app.use(express.json({ limit: "1mb" }));
-app.use(cookieParser());
+app.use(cookieParser(process.env.SESSION_SECRET));
 
 const SESSION_COOKIE = "spendwise_session";
 const COOKIE_OPTIONS = {
@@ -51,7 +52,7 @@ const requireUser = async (
   res: Response,
   next: NextFunction
 ): Promise<void> => {
-  const userId = req.cookies[SESSION_COOKIE];
+  const userId = req.signedCookies[SESSION_COOKIE];
   if (!userId) {
     res.status(401).json({ error: "Not authenticated" });
     return;
@@ -102,6 +103,24 @@ const categorySchema = z.object({
   budgetLimit: z.number().nonnegative().optional().nullable(),
 });
 
+const DEFAULT_CATEGORIES = [
+  { name: "Food & Dining", type: "expense", icon: "utensils", color: "#7C3AED", budgetLimit: 4000 },
+  { name: "Shopping", type: "expense", icon: "shopping-bag", color: "#EC4899", budgetLimit: 8500 },
+  { name: "Groceries", type: "expense", icon: "shopping-cart", color: "#14B8A6", budgetLimit: 4500 },
+  { name: "Transportation", type: "expense", icon: "car", color: "#0EA5E9", budgetLimit: 3000 },
+  { name: "Bills & Utilities", type: "expense", icon: "zap", color: "#F59E0B", budgetLimit: 3500 },
+  { name: "Entertainment", type: "expense", icon: "film", color: "#8B5CF6", budgetLimit: 2000 },
+  { name: "Healthcare", type: "expense", icon: "heart-pulse", color: "#EF4444", budgetLimit: 2500 },
+  { name: "Education", type: "expense", icon: "graduation-cap", color: "#6366F1", budgetLimit: 3000 },
+  { name: "Rent", type: "expense", icon: "home", color: "#4F46E5", budgetLimit: 15000 },
+  { name: "Travel", type: "expense", icon: "plane", color: "#0284C7", budgetLimit: 4000 },
+  { name: "Personal Care", type: "expense", icon: "smile", color: "#D946EF", budgetLimit: 2000 },
+  { name: "Salary", type: "income", icon: "briefcase", color: "#16A34A", budgetLimit: null },
+  { name: "Freelance Income", type: "income", icon: "laptop", color: "#4F46E5", budgetLimit: null },
+  { name: "Business Income", type: "income", icon: "trending-up", color: "#0EA5E9", budgetLimit: null },
+  { name: "Other Income", type: "income", icon: "coins", color: "#7C3AED", budgetLimit: null },
+];
+
 const budgetSchema = z.object({
   month: z.string().min(1),
   amount: z.number().nonnegative(),
@@ -125,11 +144,27 @@ app.post("/api/auth/register", async (req: Request, res: Response) => {
         passwordHash,
       },
     });
-    res.cookie(SESSION_COOKIE, user.id, COOKIE_OPTIONS);
+    try {
+      for (const cat of DEFAULT_CATEGORIES) {
+        await prisma.category.create({
+          data: {
+            name: cat.name,
+            type: cat.type,
+            icon: cat.icon,
+            color: cat.color,
+            budgetLimit: cat.budgetLimit,
+            userId: user!.id,
+          },
+        });
+      }
+    } catch (catErr) {
+      console.error("Category seeding error:", catErr);
+    }
+    res.cookie(SESSION_COOKIE, user.id, { ...COOKIE_OPTIONS, signed: true });
     res.status(201).json({ user: { id: user.id, name: user.name, email: user.email } });
   } catch (err) {
     if (err instanceof z.ZodError) {
-      res.status(400).json({ error: err.errors[0]?.message });
+      res.status(400).json({ error: err.issues[0]?.message });
       return;
     }
     res.status(500).json({ error: "Registration failed" });
@@ -150,11 +185,11 @@ app.post("/api/auth/login", async (req: Request, res: Response) => {
       res.status(401).json({ error: "Invalid credentials" });
       return;
     }
-    res.cookie(SESSION_COOKIE, user.id, COOKIE_OPTIONS);
+    res.cookie(SESSION_COOKIE, user.id, { ...COOKIE_OPTIONS, signed: true });
     res.json({ user: { id: user.id, name: user.name, email: user.email } });
   } catch (err) {
     if (err instanceof z.ZodError) {
-      res.status(400).json({ error: err.errors[0]?.message });
+      res.status(400).json({ error: err.issues[0]?.message });
       return;
     }
     res.status(500).json({ error: "Login failed" });
@@ -163,38 +198,146 @@ app.post("/api/auth/login", async (req: Request, res: Response) => {
 
 app.post("/api/auth/google", async (req: Request, res: Response) => {
   try {
-    const { email, name, providerAccountId } = req.body as {
-      email: string;
-      name: string;
-      providerAccountId?: string;
+    const { credential } = req.body as {
+      credential?: string;
     };
-    if (!email) {
-      res.status(400).json({ error: "Google email is required" });
+    if (!credential) {
+      console.log("[google] Missing credential in request body");
+      res.status(400).json({ error: "Google ID token is required" });
       return;
     }
-    const normalized = email.trim().toLowerCase();
+
+    const clientId = process.env.GOOGLE_CLIENT_ID;
+    if (!clientId) {
+      console.log("[google] GOOGLE_CLIENT_ID not configured on server");
+      res.status(500).json({ error: "Google OAuth not configured on server" });
+      return;
+    }
+    console.log("[google] Verifying ID token with Google tokeninfo endpoint");
+
+    // Verify the Google ID token with Google's tokeninfo endpoint
+    let tokenInfo: {
+      email: string;
+      name: string;
+      sub: string;
+      aud: string;
+      iss: string;
+      exp: string;
+      email_verified: string;
+    };
+    try {
+      const tokenResponse = await fetch(
+        `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`
+      );
+      if (!tokenResponse.ok) {
+        console.log("[google] Tokeninfo endpoint returned non-OK status");
+        res.status(401).json({ error: "Invalid Google ID token" });
+        return;
+      }
+      tokenInfo = (await tokenResponse.json()) as {
+        email: string;
+        name: string;
+        sub: string;
+        aud: string;
+        iss: string;
+        exp: string;
+        email_verified: string;
+      };
+      console.log("[google] Token verification successful");
+    } catch {
+      console.log("[google] Failed to verify Google ID token");
+      res.status(401).json({ error: "Failed to verify Google ID token" });
+      return;
+    }
+
+    // Verify the token was issued for our client ID
+    if (tokenInfo.aud !== clientId) {
+      console.log("[google] Audience mismatch");
+      res.status(401).json({ error: "Google ID token not issued for this application" });
+      return;
+    }
+
+    // Verify the issuer
+    if (
+      tokenInfo.iss !== "accounts.google.com" &&
+      tokenInfo.iss !== "https://accounts.google.com"
+    ) {
+      console.log("[google] Invalid issuer");
+      res.status(401).json({ error: "Invalid Google token issuer" });
+      return;
+    }
+
+    // Verify token expiration
+    const expTime = Number(tokenInfo.exp) * 1000;
+    if (isNaN(expTime) || Date.now() >= expTime) {
+      console.log("[google] Token expired");
+      res.status(401).json({ error: "Google ID token has expired" });
+      return;
+    }
+
+    // Verify email is verified by Google
+    if (tokenInfo.email_verified !== "true") {
+      console.log("[google] Email not verified by Google");
+      res.status(401).json({ error: "Google email is not verified" });
+      return;
+    }
+
+    const normalized = tokenInfo.email.trim().toLowerCase();
+    console.log(`[google] Looking up user: ${normalized}`);
     let user = await prisma.user.findUnique({ where: { email: normalized } });
     if (!user) {
+      console.log("[google] Creating new user account");
       user = await prisma.user.create({
         data: {
-          name: name.trim() || deriveNameFromEmail(normalized),
+          name: tokenInfo.name || deriveNameFromEmail(normalized),
           email: normalized,
           passwordHash: null,
         },
       });
-      if (providerAccountId) {
+      await prisma.account.create({
+        data: {
+          userId: user!.id,
+          provider: "google",
+          providerAccountId: tokenInfo.sub,
+        },
+      });
+      console.log("[google] New user account created and Google account linked");
+      await prisma.category.createMany({
+        data: DEFAULT_CATEGORIES.map((cat) => ({
+          ...cat,
+          userId: user!.id,
+        })),
+      });
+      console.log("[google] Default categories seeded for new user");
+    } else {
+      // Link Google account if not already linked
+      console.log("[google] Existing user found, checking Google account link");
+      const existingAccount = await prisma.account.findUnique({
+        where: {
+          provider_providerAccountId: {
+            provider: "google",
+            providerAccountId: tokenInfo.sub,
+          },
+        },
+      });
+      if (!existingAccount) {
         await prisma.account.create({
           data: {
-            userId: user.id,
+            userId: user!.id,
             provider: "google",
-            providerAccountId,
+            providerAccountId: tokenInfo.sub,
           },
         });
+        console.log("[google] Google account linked to existing user");
+      } else {
+        console.log("[google] Google account already linked");
       }
     }
-    res.cookie(SESSION_COOKIE, user.id, COOKIE_OPTIONS);
+    console.log("[google] Creating session cookie");
+    res.cookie(SESSION_COOKIE, user.id, { ...COOKIE_OPTIONS, signed: true });
     res.json({ user: { id: user.id, name: user.name, email: user.email } });
   } catch {
+    console.log("[google] Unexpected error during Google sign-in");
     res.status(500).json({ error: "Google sign-in failed" });
   }
 });
@@ -226,7 +369,7 @@ app.put("/api/auth/profile", requireUser, async (req: Request, res: Response) =>
     res.json({ user: { id: updated.id, name: updated.name, email: updated.email, avatarUrl: updated.avatarUrl } });
   } catch (err) {
     if (err instanceof z.ZodError) {
-      res.status(400).json({ error: err.errors[0]?.message });
+      res.status(400).json({ error: err.issues[0]?.message });
       return;
     }
     res.status(500).json({ error: "Profile update failed" });
@@ -234,7 +377,7 @@ app.put("/api/auth/profile", requireUser, async (req: Request, res: Response) =>
 });
 
 app.post("/api/auth/logout", (_req: Request, res: Response) => {
-  res.clearCookie(SESSION_COOKIE, { path: "/" });
+  res.clearCookie(SESSION_COOKIE, { path: "/", signed: true });
   res.json({ ok: true });
 });
 
@@ -243,8 +386,14 @@ app.get("/api/transactions", requireUser, async (req: Request, res: Response) =>
   const user = req.user!;
   const { startDate, endDate, category, type } = req.query;
   const where: Record<string, unknown> = { userId: user.id };
-  if (startDate) where.date = { ...where.date, gte: new Date(String(startDate)) };
-  if (endDate) where.date = { ...where.date, lte: new Date(String(endDate)) };
+  if (startDate) {
+    const dateFilter = where.date as Record<string, unknown> | undefined;
+    where.date = { ...dateFilter, gte: new Date(String(startDate)) };
+  }
+  if (endDate) {
+    const dateFilter = where.date as Record<string, unknown> | undefined;
+    where.date = { ...dateFilter, lte: new Date(String(endDate)) };
+  }
   if (category) where.category = String(category);
   if (type) where.type = String(type);
   const transactions = await prisma.transaction.findMany({
@@ -276,7 +425,7 @@ app.post("/api/transactions", requireUser, async (req: Request, res: Response) =
     res.status(201).json({ transaction });
   } catch (err) {
     if (err instanceof z.ZodError) {
-      res.status(400).json({ error: err.errors[0]?.message });
+      res.status(400).json({ error: err.issues[0]?.message });
       return;
     }
     res.status(500).json({ error: "Failed to create transaction" });
@@ -287,13 +436,13 @@ app.put("/api/transactions/:id", requireUser, async (req: Request, res: Response
   try {
     const user = req.user!;
     const data = transactionSchema.partial().parse(req.body);
-    const existing = await prisma.transaction.findUnique({ where: { id: req.params.id } });
+    const existing = await prisma.transaction.findUnique({ where: { id: req.params.id as string } });
     if (!existing || existing.userId !== user.id) {
       res.status(404).json({ error: "Transaction not found" });
       return;
     }
     const transaction = await prisma.transaction.update({
-      where: { id: req.params.id },
+      where: { id: req.params.id as string },
       data: {
         title: data.title ?? undefined,
         amount: data.amount ?? undefined,
@@ -309,7 +458,7 @@ app.put("/api/transactions/:id", requireUser, async (req: Request, res: Response
     res.json({ transaction });
   } catch (err) {
     if (err instanceof z.ZodError) {
-      res.status(400).json({ error: err.errors[0]?.message });
+      res.status(400).json({ error: err.issues[0]?.message });
       return;
     }
     res.status(500).json({ error: "Failed to update transaction" });
@@ -318,12 +467,12 @@ app.put("/api/transactions/:id", requireUser, async (req: Request, res: Response
 
 app.delete("/api/transactions/:id", requireUser, async (req: Request, res: Response) => {
   const user = req.user!;
-  const existing = await prisma.transaction.findUnique({ where: { id: req.params.id } });
+  const existing = await prisma.transaction.findUnique({ where: { id: req.params.id as string } });
   if (!existing || existing.userId !== user.id) {
     res.status(404).json({ error: "Transaction not found" });
     return;
   }
-  await prisma.transaction.delete({ where: { id: req.params.id } });
+  await prisma.transaction.delete({ where: { id: req.params.id as string } });
   res.json({ ok: true });
 });
 
@@ -354,7 +503,7 @@ app.post("/api/categories", requireUser, async (req: Request, res: Response) => 
     res.status(201).json({ category });
   } catch (err) {
     if (err instanceof z.ZodError) {
-      res.status(400).json({ error: err.errors[0]?.message });
+      res.status(400).json({ error: err.issues[0]?.message });
       return;
     }
     res.status(500).json({ error: "Failed to create category" });
@@ -365,13 +514,13 @@ app.put("/api/categories/:id", requireUser, async (req: Request, res: Response) 
   try {
     const user = req.user!;
     const data = categorySchema.partial().parse(req.body);
-    const existing = await prisma.category.findUnique({ where: { id: req.params.id } });
+    const existing = await prisma.category.findUnique({ where: { id: req.params.id as string } });
     if (!existing || existing.userId !== user.id) {
       res.status(404).json({ error: "Category not found" });
       return;
     }
     const category = await prisma.category.update({
-      where: { id: req.params.id },
+      where: { id: req.params.id as string },
       data: {
         name: data.name ?? undefined,
         type: data.type ?? undefined,
@@ -383,7 +532,7 @@ app.put("/api/categories/:id", requireUser, async (req: Request, res: Response) 
     res.json({ category });
   } catch (err) {
     if (err instanceof z.ZodError) {
-      res.status(400).json({ error: err.errors[0]?.message });
+      res.status(400).json({ error: err.issues[0]?.message });
       return;
     }
     res.status(500).json({ error: "Failed to update category" });
@@ -392,12 +541,12 @@ app.put("/api/categories/:id", requireUser, async (req: Request, res: Response) 
 
 app.delete("/api/categories/:id", requireUser, async (req: Request, res: Response) => {
   const user = req.user!;
-  const existing = await prisma.category.findUnique({ where: { id: req.params.id } });
+  const existing = await prisma.category.findUnique({ where: { id: req.params.id as string } });
   if (!existing || existing.userId !== user.id) {
     res.status(404).json({ error: "Category not found" });
     return;
   }
-  await prisma.category.delete({ where: { id: req.params.id } });
+  await prisma.category.delete({ where: { id: req.params.id as string } });
   res.json({ ok: true });
 });
 
@@ -423,7 +572,7 @@ app.post("/api/budgets", requireUser, async (req: Request, res: Response) => {
     res.status(201).json({ budget });
   } catch (err) {
     if (err instanceof z.ZodError) {
-      res.status(400).json({ error: err.errors[0]?.message });
+      res.status(400).json({ error: err.issues[0]?.message });
       return;
     }
     res.status(500).json({ error: "Failed to save budget" });
@@ -434,19 +583,19 @@ app.put("/api/budgets/:id", requireUser, async (req: Request, res: Response) => 
   try {
     const user = req.user!;
     const data = budgetSchema.partial().parse(req.body);
-    const existing = await prisma.budget.findUnique({ where: { id: req.params.id } });
+    const existing = await prisma.budget.findUnique({ where: { id: req.params.id as string } });
     if (!existing || existing.userId !== user.id) {
       res.status(404).json({ error: "Budget not found" });
       return;
     }
     const budget = await prisma.budget.update({
-      where: { id: req.params.id },
+      where: { id: req.params.id as string },
       data: { month: data.month ?? undefined, amount: data.amount ?? undefined },
     });
     res.json({ budget });
   } catch (err) {
     if (err instanceof z.ZodError) {
-      res.status(400).json({ error: err.errors[0]?.message });
+      res.status(400).json({ error: err.issues[0]?.message });
       return;
     }
     res.status(500).json({ error: "Failed to update budget" });
@@ -455,12 +604,12 @@ app.put("/api/budgets/:id", requireUser, async (req: Request, res: Response) => 
 
 app.delete("/api/budgets/:id", requireUser, async (req: Request, res: Response) => {
   const user = req.user!;
-  const existing = await prisma.budget.findUnique({ where: { id: req.params.id } });
+  const existing = await prisma.budget.findUnique({ where: { id: req.params.id as string } });
   if (!existing || existing.userId !== user.id) {
     res.status(404).json({ error: "Budget not found" });
     return;
   }
-  await prisma.budget.delete({ where: { id: req.params.id } });
+  await prisma.budget.delete({ where: { id: req.params.id as string } });
   res.json({ ok: true });
 });
 
@@ -523,6 +672,13 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   console.error(err);
   res.status(500).json({ error: "Internal server error" });
 });
+
+if (process.env.NODE_ENV === "production") {
+  app.use(express.static(path.join(__dirname, "../dist")));
+  app.get("*", (_req: Request, res: Response) => {
+    res.sendFile(path.join(__dirname, "../dist/index.html"));
+  });
+}
 
 app.listen(PORT, () => {
   console.log(`SpendWise API listening on http://localhost:${PORT}`);

@@ -19,6 +19,7 @@ async function json<T>(res: Response): Promise<T> {
     try {
       const parsed = JSON.parse(text);
       message = parsed?.error ?? parsed?.message ?? message;
+    // eslint-disable-next-line no-empty
     } catch {}
     throw new Error(message);
   }
@@ -48,9 +49,7 @@ export async function apiLogin(body: { email: string; password: string }) {
 }
 
 export async function apiGoogleAuth(body: {
-  email: string;
-  name: string;
-  providerAccountId?: string;
+  credential: string;
 }) {
   const res = await request(`${API_BASE}/auth/google`, {
     method: "POST",

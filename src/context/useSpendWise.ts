@@ -26,6 +26,7 @@ export interface SpendWiseContextValue {
   authView: AuthView;
   setAuthView: (view: AuthView) => void;
   login: (email: string, password: string) => void;
+  googleLogin: (credential: string) => void;
   signup: (name: string, email: string, password: string) => void;
   loginAsDemo: () => void;
   logout: (targetView?: AuthView) => void;
