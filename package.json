@@ -9,8 +9,8 @@
     "build": "tsc -b && vite build",
     "build:server": "tsc -p tsconfig.server.json",
     "build:full": "npm run build && npm run build:server",
-    "db:generate": "prisma generate",
-    "db:migrate": "prisma migrate deploy",
+    "db:generate": "prisma7 generate",
+    "db:migrate": "prisma7 migrate deploy",
     "lint": "eslint .",
     "start": "node dist/server/index.js",
     "preview": "vite preview"
@@ -18,6 +18,7 @@
   "dependencies": {
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
+    "@prisma/prisma7": "^7.10.1",
     "@tailwindcss/vite": "^4.3.5",
     "bcryptjs": "^3.0.3",
     "cookie-parser": "^1.4.7",
@@ -36,7 +37,6 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@prisma/prisma7": "^7.10.1",
     "@types/bcryptjs": "^2.4.6",
     "@types/cookie-parser": "^1.4.10",
     "@types/cors": "^2.8.19",
