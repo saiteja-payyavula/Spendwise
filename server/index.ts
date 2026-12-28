@@ -4,7 +4,6 @@ import bcrypt from "bcryptjs";
 import cookieParser from "cookie-parser";
 import cors from "cors";
 import { z } from "zod";
-import path from "node:path";
 import prisma from "../lib/prisma.js";
 
 declare global {
@@ -19,9 +18,17 @@ declare global {
 const app = express();
 const PORT = Number(process.env.PORT) || 4000;
 
+const allowedOrigins = [
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+];
+if (process.env.FRONTEND_ORIGIN) {
+  allowedOrigins.push(process.env.FRONTEND_ORIGIN);
+}
+
 app.use(
   cors({
-    origin: ["http://localhost:5173", "http://127.0.0.1:5173"],
+    origin: allowedOrigins,
     credentials: true,
   })
 );
@@ -673,13 +680,6 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   res.status(500).json({ error: "Internal server error" });
 });
 
-if (process.env.NODE_ENV === "production") {
-  app.use(express.static(path.join(__dirname, "../dist")));
-  app.get("*", (_req: Request, res: Response) => {
-    res.sendFile(path.join(__dirname, "../dist/index.html"));
-  });
-}
-
-app.listen(PORT, () => {
-  console.log(`SpendWise API listening on http://localhost:${PORT}`);
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`SpendWise API listening on http://0.0.0.0:${PORT}`);
 });
