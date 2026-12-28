@@ -23,6 +23,7 @@ export interface SpendWiseContextValue {
 
   // Auth
   isAuthenticated: boolean;
+  isAuthLoading: boolean;
   authView: AuthView;
   setAuthView: (view: AuthView) => void;
   login: (email: string, password: string) => void;

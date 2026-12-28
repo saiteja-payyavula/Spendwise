@@ -18,8 +18,22 @@ function SpendWiseRouter() {
     editingTransaction,
     profile,
     isAuthenticated,
+    isAuthLoading,
     isPageTransitioning,
   } = useSpendWise();
+
+  if (isAuthLoading) {
+    return (
+      <div className="flex h-screen w-screen items-center justify-center bg-gradient-to-br from-[#0F172A] via-[#1E1B4B] to-[#312E81]">
+        <div className="flex flex-col items-center gap-4">
+          <div className="h-12 w-12 animate-spin rounded-full border-4 border-white/20 border-t-white" />
+          <p className="text-sm font-medium text-white/80">
+            Verifying your session...
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   if (!isAuthenticated) {
     return (

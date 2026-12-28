@@ -133,6 +133,7 @@ export function SpendWiseProvider({ children }: { children: ReactNode }) {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() =>
     readStorage(STORAGE_KEYS.auth, true)
   );
+  const [isAuthLoading, setIsAuthLoading] = useState<boolean>(true);
   const [authView, setAuthView] = useState<AuthView>("login");
 
   const [currentEmail, setCurrentEmail] = useState<string>(() => {
@@ -146,7 +147,11 @@ export function SpendWiseProvider({ children }: { children: ReactNode }) {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [profile, setProfile] = useState<UserProfile>(() => ({
-    ...DEFAULT_USER_PROFILE,
+    name: "",
+    email: "",
+    role: "",
+    avatarColor: "#4F46E5",
+    isDemo: false,
   }));
   const [settings, setSettings] = useState<AppSettings>(() => ({
     ...DEFAULT_SETTINGS,
@@ -180,7 +185,7 @@ export function SpendWiseProvider({ children }: { children: ReactNode }) {
     }, 3600);
   }, []);
 
-  const loadRealUserData = useCallback(async (email: string) => {
+  const loadRealUserData = useCallback(async (email: string, name?: string) => {
     try {
       const [txRes, catRes, budRes] = await Promise.all([
         apiListTransactions(),
@@ -197,7 +202,10 @@ export function SpendWiseProvider({ children }: { children: ReactNode }) {
       }));
       setProfile((prev) => ({
         ...prev,
+        name: name || prev.name,
         email,
+        role: "Personal Account",
+        isDemo: false,
       }));
       if (catRes.categories.length === 0 && !isDemoEmail(email)) {
         console.warn("[loadRealUserData] No categories found for user, seeding defaults");
@@ -247,18 +255,22 @@ export function SpendWiseProvider({ children }: { children: ReactNode }) {
   // Restore session from http-only cookie on mount
   useEffect(() => {
     let mounted = true;
-    apiMe()
-      .then(({ user: u }) => {
+    const initAuth = async () => {
+      try {
+        const { user: u } = await apiMe();
         if (!mounted) return;
         setCurrentEmail(u.email);
         setIsAuthenticated(true);
-        loadRealUserData(u.email);
-      })
-      .catch(() => {
+        await loadRealUserData(u.email, u.name);
+      } catch {
         if (!mounted) return;
         setIsAuthenticated(false);
         setCurrentEmail((prev) => (isDemoEmail(prev) ? prev : DEMO_USER_EMAIL));
-      });
+      } finally {
+        if (mounted) setIsAuthLoading(false);
+      }
+    };
+    initAuth();
     return () => {
       mounted = false;
     };
@@ -311,7 +323,7 @@ export function SpendWiseProvider({ children }: { children: ReactNode }) {
         setActiveRoute("dashboard");
         setEditingTransaction(null);
         setGlobalSearch("");
-        await loadRealUserData(u.email);
+        await loadRealUserData(u.email, u.name);
         const firstName = u.name.trim().split(/\s+/)[0] ?? "";
         showToast({
           title: firstName ? `Welcome back, ${firstName}!` : "Welcome back!",
@@ -341,7 +353,7 @@ export function SpendWiseProvider({ children }: { children: ReactNode }) {
         setActiveRoute("dashboard");
         setEditingTransaction(null);
         setGlobalSearch("");
-        await loadRealUserData(u.email);
+        await loadRealUserData(u.email, u.name);
         const firstName = u.name.trim().split(/\s+/)[0] ?? "";
         showToast({
           title: firstName ? `Welcome back, ${firstName}!` : "Welcome back!",
@@ -390,7 +402,7 @@ export function SpendWiseProvider({ children }: { children: ReactNode }) {
         setActiveRoute("dashboard");
         setEditingTransaction(null);
         setGlobalSearch("");
-        await loadRealUserData(u.email);
+        await loadRealUserData(u.email, u.name);
         showToast({
           title: `Welcome to SpendWise, ${name.trim().split(" ")[0]}!`,
           description: "Your personal INR expense ledger is ready.",
@@ -409,6 +421,11 @@ export function SpendWiseProvider({ children }: { children: ReactNode }) {
   );
 
   const loginAsDemo = useCallback(() => {
+    setProfile({ ...DEFAULT_USER_PROFILE });
+    setTransactions([]);
+    setCategories([...DEFAULT_CATEGORIES]);
+    setSettings({ ...DEFAULT_SETTINGS });
+    setNotifications([...DEMO_NOTIFICATIONS]);
     setCurrentEmail(DEMO_USER_EMAIL);
     setIsAuthenticated(true);
     setActiveRoute("dashboard");
@@ -731,6 +748,7 @@ export function SpendWiseProvider({ children }: { children: ReactNode }) {
       setGlobalSearch,
       isPageTransitioning,
       isAuthenticated,
+      isAuthLoading,
       authView,
       setAuthView,
       login,
@@ -769,6 +787,7 @@ export function SpendWiseProvider({ children }: { children: ReactNode }) {
       setGlobalSearch,
       isPageTransitioning,
       isAuthenticated,
+      isAuthLoading,
       authView,
       setAuthView,
       login,
